@@ -213,6 +213,32 @@ Se o celular voltar a não notificar, confira nesta ordem:
    ele voltar a se registrar como a sessão ativa da conta. Em último caso, desvincule o
    "Culto Bot" em Aparelhos conectados e pareie de novo pelo QR.
 
+### Conexão recusada com 405: a versão do WhatsApp Web
+
+No domingo **06/12/2026** o link da manhã não saiu. O vídeo foi achado na primeira tentativa,
+e as 35 tentativas morreram na conexão, recusada pelo WhatsApp antes do login:
+`Conexão fechada antes de ficar pronta (405)`. O aviso de atraso também não saiu, porque passa
+pela mesma conexão. A última janela que funcionou foi a de quarta, 02/12.
+
+O 405 é o WhatsApp recusando a **versão de cliente** que o bot anuncia. Ela vinha do
+`fetchLatestBaileysVersion`, que não consulta o WhatsApp: lê uma constante no repositório do
+Baileys no GitHub, que pode estar velha (issue #2943 do Baileys) e, depois da migração do
+repositório para monorepo, dá 404 (issue #2987). Aí o Baileys cai na versão embutida no
+pacote, `2.3000.1035194821`, registrada no issue #2679 como recusada.
+
+Desde então a versão é escolhida nesta ordem, e o log de cada conexão diz qual venceu
+(`[WhatsApp] Versão do WhatsApp Web: ... (fonte)`):
+
+1. `WHATSAPP_WEB_VERSION` no `/etc/culto/culto.env` (ex.: `2.3000.1031234567`), escape manual;
+2. a revisão que o próprio WhatsApp Web está servindo, lida de `web.whatsapp.com/sw.js`;
+3. o `fetchLatestBaileysVersion`;
+4. a versão embutida no pacote.
+
+Se o 405 voltar: confira a linha da versão no journal. Para ver a revisão ao vivo à mão, na VM:
+`curl -s -A Mozilla/5.0 https://web.whatsapp.com/sw.js | grep -o 'client_revision[^,]*'`.
+Se a revisão ao vivo não resolver, `WHATSAPP_WEB_VERSION` no env e `systemctl restart
+culto-bot` é o conserto mais rápido; o seguinte é atualizar o Baileys.
+
 ### O problema do "Aguardando mensagem"
 
 O WhatsApp é criptografado ponta a ponta. Quando o aparelho de alguém não consegue
