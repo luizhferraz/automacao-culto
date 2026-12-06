@@ -69,6 +69,14 @@ let envioPendurado = false;
 let envioAtrasadoMs = 0;
 // Pendura a busca da versão do WhatsApp Web, que no Baileys é um fetch sem prazo nenhum.
 let versaoPendurada = false;
+// O que o web.whatsapp.com/sw.js "responde": 'falha' (padrão, o teste nunca sai para a rede),
+// 'pendura', ou o texto do service worker.
+let revisaoAoVivo = 'falha';
+globalThis.fetch = async () => {
+  if (revisaoAoVivo === 'falha') throw new Error('sem rede no teste');
+  if (revisaoAoVivo === 'pendura') return new Promise(() => {});
+  return { ok: true, status: 200, text: async () => revisaoAoVivo };
+};
 let gravacoesConcluidas = 0;
 let gravacoesIniciadas = 0;
 // Categorias que chegaram ao armazenamento de verdade, depois de passar pelo whatsapp.js.
@@ -256,6 +264,8 @@ function reiniciar() {
   envioPendurado = false;
   envioAtrasadoMs = 0;
   versaoPendurada = false;
+  revisaoAoVivo = 'falha';
+  delete process.env.WHATSAPP_WEB_VERSION;
 }
 
 const bytesDe = (m) => Buffer.from(proto.Message.encode(proto.Message.fromObject(m)).finish());
@@ -807,6 +817,49 @@ async function main() {
 
     checar('o link saiu mesmo assim', !!r.resolveu, `→ ${r.resolveu || r.rejeitou?.message || 'travou'}`);
     checar('sem esperar a busca da versão', decorrido < 1500, `→ ${decorrido}ms`);
+    await whatsapp.encerrarSessao();
+    console.log('');
+  }
+
+  // 13b: a versão anunciada vem do WhatsApp ao vivo, não da constante do Baileys (06/12/2026)
+  {
+    reiniciar();
+    console.log('▶ versão do WhatsApp Web: ao vivo > Baileys, e WHATSAPP_WEB_VERSION vence as duas');
+
+    revisaoAoVivo = 'self.__swData=JSON.parse("{\\"client_revision\\":1031234567,\\"x\\":1}")';
+    await whatsapp.enviarMensagem('grupo@g.us', 'link do culto');
+    checar('usa a revisão ao vivo do web.whatsapp.com', socketsCriados[0]?.opcoes.version?.join('.') === '2.3000.1031234567', `→ ${socketsCriados[0]?.opcoes.version}`);
+    await whatsapp.encerrarSessao();
+
+    reiniciar();
+    revisaoAoVivo = 'service worker sem a revisão';
+    await whatsapp.enviarMensagem('grupo@g.us', 'link do culto');
+    checar('sem revisão no arquivo, cai para a do Baileys', socketsCriados[0]?.opcoes.version?.join('.') === '2.3000.0', `→ ${socketsCriados[0]?.opcoes.version}`);
+    await whatsapp.encerrarSessao();
+
+    reiniciar();
+    revisaoAoVivo = 'self.__swData={"client_revision":1031234567}';
+    process.env.WHATSAPP_WEB_VERSION = '2.3000.1099999999';
+    await whatsapp.enviarMensagem('grupo@g.us', 'link do culto');
+    checar('WHATSAPP_WEB_VERSION vence a revisão ao vivo', socketsCriados[0]?.opcoes.version?.join('.') === '2.3000.1099999999', `→ ${socketsCriados[0]?.opcoes.version}`);
+    await whatsapp.encerrarSessao();
+
+    reiniciar();
+    revisaoAoVivo = 'self.__swData={"client_revision":1031234567}';
+    process.env.WHATSAPP_WEB_VERSION = '2.3000';
+    await whatsapp.enviarMensagem('grupo@g.us', 'link do culto');
+    checar('WHATSAPP_WEB_VERSION malformada é ignorada', socketsCriados[0]?.opcoes.version?.join('.') === '2.3000.1031234567', `→ ${socketsCriados[0]?.opcoes.version}`);
+    await whatsapp.encerrarSessao();
+
+    reiniciar();
+    console.log('▶ revisão ao vivo E versão do Baileys penduradas: conecta assim mesmo, sem travar');
+    revisaoAoVivo = 'pendura';
+    versaoPendurada = true;
+    const inicio = Date.now();
+    const r = await comLimiteDoTeste(whatsapp.enviarMensagem('grupo@g.us', 'link do culto'), 3000);
+    const decorrido = Date.now() - inicio;
+    checar('o link saiu mesmo assim', !!r.resolveu, `→ ${r.resolveu || r.rejeitou?.message || 'travou'}`);
+    checar('sem esperar além dos dois prazos', decorrido < 1500, `→ ${decorrido}ms`);
     await whatsapp.encerrarSessao();
     console.log('');
   }

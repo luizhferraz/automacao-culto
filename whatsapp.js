@@ -84,20 +84,82 @@ let sessao = null;
 // o segundo derruba o primeiro no servidor, e o envio sai por um socket que já está morrendo.
 let abertura = null;
 
+// Onde o WhatsApp Web publica a revisão que ele próprio está servindo agora.
+const URL_REVISAO_AO_VIVO = process.env.WA_REVISAO_URL || 'https://web.whatsapp.com/sw.js';
+
 /**
- * Busca a versão do WhatsApp Web, sem poder pendurar a subida.
+ * Converte "2.3000.1031234567" (ou "2,3000,1031234567") no trio que o Baileys espera.
+ * Devolve null para qualquer coisa que não sejam exatamente três números.
+ */
+function versaoDeTexto(texto) {
+  const partes = String(texto || '').trim().split(/[.,]/).map(p => p.trim());
+  if (partes.length !== 3 || partes.some(p => !/^\d+$/.test(p))) return null;
+  return partes.map(Number);
+}
+
+/**
+ * Lê a revisão que o WhatsApp Web está servindo agora, no service worker dele.
  *
- * O fetchLatestBaileysVersion baixa um arquivo do raw.githubusercontent.com com `fetch` sem
- * timeout nenhum (Utils/generics.js), e ele é aguardado dentro do abrirSessao ANTES de existir
- * qualquer relógio de segurança. Uma conexão pendurada ali congela o envio inteiro sem deixar
- * rastro: o socket nunca é criado, então nem o log da biblioteca registra alguma coisa.
+ * Por que existe: no domingo 06/12/2026 o link da manhã não saiu. O vídeo foi achado na
+ * primeira tentativa, e as 35 tentativas morreram na conexão com o WhatsApp, recusada com o
+ * código 405 antes do login. O WhatsApp passou a recusar a versão de cliente que o bot
+ * anunciava. Ela vinha do fetchLatestBaileysVersion, que não lê o WhatsApp: lê uma constante
+ * no repositório do Baileys no GitHub. Depois da migração do repositório para monorepo
+ * (issue #2987) essa leitura dá 404, e o Baileys cai na versão embutida no pacote,
+ * 2.3000.1035194821, a mesma que o issue #2679 registra como recusada. Mesmo quando a leitura
+ * funciona, a constante pode estar velha (issue #2943). A revisão ao vivo é o que as correções
+ * da própria biblioteca passaram a usar (PRs #2942 e #2944).
+ */
+async function revisaoAoVivo() {
+  const resposta = await fetch(URL_REVISAO_AO_VIVO, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36' },
+  });
+  if (!resposta.ok) throw new Error(`HTTP ${resposta.status}`);
+  const texto = await resposta.text();
+  const achado = texto.match(/client_revision\\?"\s*:\s*(\d+)/);
+  if (!achado) throw new Error('client_revision não encontrado');
+  return [2, 3000, Number(achado[1])];
+}
+
+/**
+ * Escolhe a versão do WhatsApp Web que o bot anuncia, sem poder pendurar a subida.
  *
- * A própria função já devolve a versão embutida no pacote quando a busca falha, então cortar
- * pelo prazo não tem custo: no pior caso o bot conecta com a versão que veio no npm.
+ * A ordem, da mais confiável para a menos:
+ *   1. WHATSAPP_WEB_VERSION no /etc/culto/culto.env (ex.: 2.3000.1031234567). Escape manual
+ *      para quando o WhatsApp mudar de novo antes de o código acompanhar.
+ *   2. A revisão ao vivo do web.whatsapp.com (ver revisaoAoVivo).
+ *   3. O fetchLatestBaileysVersion, que baixa um arquivo do raw.githubusercontent.com com
+ *      `fetch` sem timeout nenhum (Utils/generics.js) e, se falhar, devolve a versão embutida.
+ *   4. A versão embutida no pacote (objeto vazio: o Baileys usa o próprio padrão).
+ *
+ * Cada busca de rede corre com prazo próprio: elas são aguardadas dentro do abrirSessao ANTES
+ * de existir qualquer relógio de segurança, e uma conexão pendurada ali congelava o envio
+ * inteiro sem deixar rastro. A linha de log diz qual fonte venceu: num 405 futuro, é a
+ * primeira coisa a conferir.
  */
 async function versaoDoWhatsApp() {
+  const fixa = process.env.WHATSAPP_WEB_VERSION;
+  if (fixa) {
+    const version = versaoDeTexto(fixa);
+    if (version) {
+      console.log(`[WhatsApp] Versão do WhatsApp Web: ${version.join('.')} (fixada em WHATSAPP_WEB_VERSION)`);
+      return { version };
+    }
+    console.warn(`[WhatsApp] WHATSAPP_WEB_VERSION inválida (${JSON.stringify(fixa)}); esperado 2.3000.NNNNNNNNNN. Ignorada.`);
+  }
+
   try {
-    return await comPrazo(fetchLatestBaileysVersion(), PRAZO_VERSAO_MS, 'busca da versão do WhatsApp');
+    const version = await comPrazo(revisaoAoVivo(), PRAZO_VERSAO_MS, 'busca da revisão ao vivo do WhatsApp Web');
+    console.log(`[WhatsApp] Versão do WhatsApp Web: ${version.join('.')} (ao vivo, web.whatsapp.com)`);
+    return { version };
+  } catch (err) {
+    console.warn(`[WhatsApp] Revisão ao vivo indisponível (${err.message}); tentando a do Baileys.`);
+  }
+
+  try {
+    const r = await comPrazo(fetchLatestBaileysVersion(), PRAZO_VERSAO_MS, 'busca da versão do WhatsApp');
+    if (r?.version) console.log(`[WhatsApp] Versão do WhatsApp Web: ${r.version.join('.')} (fetchLatestBaileysVersion${r.isLatest === false ? ', reserva embutida' : ''})`);
+    return r || {};
   } catch (err) {
     console.warn(`[WhatsApp] ${err.message}; seguindo com a versão embutida no pacote.`);
     return {};
@@ -849,7 +911,7 @@ async function iniciarCliente() {
   }
 
   console.log('⚠️  Nenhuma credencial encontrada. Iniciando pareamento via QR Code...');
-  const { version } = await fetchLatestBaileysVersion();
+  const { version } = await versaoDoWhatsApp();
 
   return new Promise((resolve, reject) => {
     const sock = makeWASocket(opcoesSocket(version, state));
@@ -919,4 +981,5 @@ module.exports = {
   estaConectado,
   listarTodosChats,
   GRACA_SIGTERM_MS,
+  versaoDeTexto,
 };
