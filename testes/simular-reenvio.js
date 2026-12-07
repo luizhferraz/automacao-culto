@@ -72,10 +72,29 @@ let versaoPendurada = false;
 // O que o web.whatsapp.com/sw.js "responde": 'falha' (padrão, o teste nunca sai para a rede),
 // 'pendura', ou o texto do service worker.
 let revisaoAoVivo = 'falha';
-globalThis.fetch = async () => {
-  if (revisaoAoVivo === 'falha') throw new Error('sem rede no teste');
-  if (revisaoAoVivo === 'pendura') return new Promise(() => {});
-  return { ok: true, status: 200, text: async () => revisaoAoVivo };
+// O whatsapp.js usa https.get (não fetch, ver baixarTexto); o stub entra no mesmo objeto de
+// módulo que ele recebe no require.
+require('https').get = (url, opcoes, aoResponder) => {
+  const { EventEmitter } = require('events');
+  const req = new EventEmitter();
+  req.setTimeout = () => req;
+  req.destroy = (err) => req.emit('error', err);
+  if (revisaoAoVivo === 'falha') {
+    setImmediate(() => req.emit('error', new Error('sem rede no teste')));
+  } else if (revisaoAoVivo !== 'pendura') {
+    const res = new EventEmitter();
+    res.statusCode = revisaoAoVivo === 'http400' ? 400 : 200;
+    res.resume = () => {};
+    res.setEncoding = () => {};
+    setImmediate(() => {
+      aoResponder(res);
+      if (res.statusCode === 200) {
+        res.emit('data', revisaoAoVivo);
+        res.emit('end');
+      }
+    });
+  }
+  return req;
 };
 let gravacoesConcluidas = 0;
 let gravacoesIniciadas = 0;
@@ -829,6 +848,12 @@ async function main() {
     revisaoAoVivo = 'self.__swData=JSON.parse("{\\"client_revision\\":1031234567,\\"x\\":1}")';
     await whatsapp.enviarMensagem('grupo@g.us', 'link do culto');
     checar('usa a revisão ao vivo do web.whatsapp.com', socketsCriados[0]?.opcoes.version?.join('.') === '2.3000.1031234567', `→ ${socketsCriados[0]?.opcoes.version}`);
+    await whatsapp.encerrarSessao();
+
+    reiniciar();
+    revisaoAoVivo = 'http400';
+    await whatsapp.enviarMensagem('grupo@g.us', 'link do culto');
+    checar('HTTP 400 do web.whatsapp.com cai para a do Baileys', socketsCriados[0]?.opcoes.version?.join('.') === '2.3000.0', `→ ${socketsCriados[0]?.opcoes.version}`);
     await whatsapp.encerrarSessao();
 
     reiniciar();

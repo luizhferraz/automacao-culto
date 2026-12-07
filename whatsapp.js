@@ -10,6 +10,7 @@ const {
 } = require('@whiskeysockets/baileys');
 const { Boom } = require('@hapi/boom');
 const path = require('path');
+const https = require('https');
 const { readdir, unlink } = require('fs/promises');
 const qrcode = require('qrcode-terminal');
 const mensagens = require('./mensagens-enviadas');
@@ -111,14 +112,39 @@ function versaoDeTexto(texto) {
  * da própria biblioteca passaram a usar (PRs #2942 e #2944).
  */
 async function revisaoAoVivo() {
-  const resposta = await fetch(URL_REVISAO_AO_VIVO, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36' },
-  });
-  if (!resposta.ok) throw new Error(`HTTP ${resposta.status}`);
-  const texto = await resposta.text();
+  const texto = await baixarTexto(URL_REVISAO_AO_VIVO);
   const achado = texto.match(/client_revision\\?"\s*:\s*(\d+)/);
   if (!achado) throw new Error('client_revision não encontrado');
   return [2, 3000, Number(achado[1])];
+}
+
+/**
+ * GET simples, com os mesmos cabeçalhos do curl que foi conferido na VM.
+ *
+ * Não é `fetch` de propósito. No domingo 06/12/2026 o `fetch` do Node levou HTTP 400 do
+ * web.whatsapp.com, enquanto `curl -A Mozilla/5.0` na mesma VM, no mesmo minuto, recebeu o
+ * arquivo. O `fetch` acrescenta cabeçalhos por conta própria (sec-fetch-mode, accept-language,
+ * um User-Agent diferente se o nosso for trocado), e o servidor recusa a combinação. Aqui vão
+ * só os cabeçalhos que o curl manda.
+ */
+function baixarTexto(url) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0', Accept: '*/*' } }, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        reject(new Error(`HTTP ${res.statusCode}`));
+        return;
+      }
+      res.setEncoding('utf8');
+      let corpo = '';
+      res.on('data', (parte) => { corpo += parte; });
+      res.on('end', () => resolve(corpo));
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    // O prazo de verdade é o comPrazo de quem chama; isto só evita socket pendurado para sempre.
+    req.setTimeout(PRAZO_VERSAO_MS, () => req.destroy(new Error('sem resposta')));
+  });
 }
 
 /**
