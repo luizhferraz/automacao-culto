@@ -183,7 +183,7 @@ tempo só uma estava:
    que o WhatsApp Web usa para dizer que a aba está em foco (`active`) ou foi para segundo plano
    (`passive`), e a própria biblioteca não sabe explicar por que o manda: o comentário no fonte
    é *"i have no idea why this exists. pls enlighten me"*. Está assim tanto na `7.0.0-rc11`
-   (a versão travada no `package-lock.json`) quanto na `rc14`.
+   quanto na `7.3.1` (a versão fixada no `package.json`).
 
 Ou seja: o bot dizia "indisponível" na presença e, milissegundos depois, se declarava a sessão
 **ativa** da conta. Por isso o `anunciarSessaoPassiva` manda o iq inverso logo após o
@@ -238,6 +238,21 @@ Se o 405 voltar: confira a linha da versão no journal. Para ver a revisão ao v
 `curl -s -A Mozilla/5.0 https://web.whatsapp.com/sw.js | grep -o 'client_revision[^,]*'`.
 Se a revisão ao vivo não resolver, `WHATSAPP_WEB_VERSION` no env e `systemctl restart
 culto-bot` é o conserto mais rápido; o seguinte é atualizar o Baileys.
+
+### Mensagem repetida no grupo horas depois
+
+Na quarta **30/12/2026** (culto cancelado, bot ligado) o aviso de atraso saiu às 20:03 e
+reapareceu às 20:31, 21:59 e 07:01 do dia seguinte. O journal mostrou **um** envio só
+(`Mensagem enviada`) e quatro linhas `Reenviando mensagem` com o mesmo id: o scheduler fez o
+certo, quem repetiu foi o atendimento de reenvio.
+
+Na `7.0.0-rc11`, quando o pedido de reenvio vinha do **celular principal** de alguém, o Baileys
+mandava a mensagem de novo para o **grupo inteiro**, e não só para quem pediu. Como cada
+renascimento do processo reconecta e drena os pedidos da fila, as repetições caíam perto dos
+reinícios. A biblioteca corrigiu na 7.3.0; aqui a versão está fixada em `7.3.1`, e
+`testes/simular-reenvio-real.js` roda o Baileys de verdade para o comportamento não voltar.
+
+O link do culto passa pelo mesmo caminho, então estava sujeito à mesma repetição.
 
 ### O problema do "Aguardando mensagem"
 
@@ -620,6 +635,10 @@ a recuperação de janela cobre, mas não há motivo para arriscar).
 ```bash
 cd /opt/automacao-culto
 sudo -u culto git pull
+# Só quando o package-lock.json mudou (com o bot parado: o npm ci apaga e refaz o node_modules):
+sudo systemctl stop culto-bot
+sudo -u culto npm ci --omit=dev
+# Sempre:
 sudo systemctl restart culto-bot
 sudo journalctl -u culto-bot -n 20 -o cat   # conferir a subida
 ```
